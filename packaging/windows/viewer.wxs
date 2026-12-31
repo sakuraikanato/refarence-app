@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*" Name="Reference Viewer" Language="1033" Version="$(var.Version)"
+           Manufacturer="Reference Viewer" UpgradeCode="A942EDC9-2520-4DBC-B37C-CF53D0F52079">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser" InstallPrivileges="limited"/>
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Reference Viewer is already installed."/>
+    <MediaTemplate EmbedCab="yes"/>
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="LocalAppDataFolder">
+        <Directory Id="INSTALLDIR" Name="Reference Viewer">
+          <Component Id="Viewer" Guid="77B60D8D-B188-4CB7-B200-A7E06BDC577F" Win64="yes">
+            <File Id="ViewerExe" Source="$(var.Binary)" Name="reference-viewer.exe"/>
+            <Shortcut Id="StartMenuEntry" Directory="ProgramMenuFolder" Name="Reference Viewer"
+                      Target="[#ViewerExe]" WorkingDirectory="INSTALLDIR"/>
+            <RegistryValue Root="HKCU" Key="Software\ReferenceViewer" Name="Version"
+                           Type="string" Value="$(var.Version)" KeyPath="yes"/>
+            <RemoveFolder Id="RemoveInstallDir" Directory="INSTALLDIR" On="uninstall"/>
+          </Component>
+        </Directory>
+      </Directory>
+      <Directory Id="ProgramMenuFolder"/>
+    </Directory>
+    <Feature Id="Main" Title="Reference Viewer" Level="1">
+      <ComponentRef Id="Viewer"/>
+    </Feature>
+  </Product>
+</Wix>

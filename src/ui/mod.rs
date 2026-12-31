@@ -185,7 +185,9 @@ impl Viewer {
         ui.spacing_mut().item_spacing = egui::vec2(8., 8.);
         ui.spacing_mut().button_padding = egui::vec2(9., 5.);
         ui.horizontal(|ui| {
-            ui.heading("参考画像");
+            let version = option_env!("RELEASE_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"));
+            ui.heading("参考画像")
+                .on_hover_text(format!("参考画像ビューア v{version}"));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let count = self.workspace.active().map_or(0, |t| t.windows.len());
                 ui.weak(format!("{count} / {MAX_WINDOWS} 枚"));
