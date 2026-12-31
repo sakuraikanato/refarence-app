@@ -51,6 +51,10 @@ impl Work {
         let ctx = ctx.clone();
         // Enumerating other processes can be slow. Only query the selected window on the hot path.
         std::thread::spawn(move || {
+            // Unit tests render isolated viewports without querying the user's desktop.
+            if cfg!(test) {
+                return;
+            }
             loop {
                 let start = Instant::now();
                 if send.send(platform::candidates()).is_err() {

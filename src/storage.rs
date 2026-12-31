@@ -80,7 +80,10 @@ impl Instance {
                 .join("Library/Application Support")
         }
         .join("ReferenceViewer");
-        fs::create_dir_all(&dir)?;
+        Self::acquire_in(&dir)
+    }
+    pub(crate) fn acquire_in(dir: &Path) -> io::Result<Option<Self>> {
+        fs::create_dir_all(dir)?;
         let lock = File::options()
             .create(true)
             .truncate(false)
@@ -275,6 +278,16 @@ mod tests {
                 .count(),
             2
         );
+    }
+    #[test]
+    fn second_launch_wakes_the_lock_owner_only_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = Instance::acquire_in(dir.path()).unwrap().unwrap();
+        assert!(Instance::acquire_in(dir.path()).unwrap().is_none());
+        assert!(first.activate());
+        assert!(!first.activate());
+        drop(first);
+        assert!(Instance::acquire_in(dir.path()).unwrap().is_some());
     }
     #[test]
     fn bundle_settings_sit_next_to_the_app() {

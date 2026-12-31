@@ -645,3 +645,6 @@ impl eframe::App for Viewer {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

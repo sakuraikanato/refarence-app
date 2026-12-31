@@ -83,7 +83,11 @@ impl Picture {
     }
 
     pub fn unload(&mut self) {
-        self.texture = None;
+        // A failed replacement is transient. Reload the last good file on reactivation.
+        if self.texture.take().is_some() {
+            self.error = None;
+            self.failed_path = None;
+        }
         self.canvas.lock().unwrap().clear_cache();
     }
     pub fn replace(&mut self, path: PathBuf, texture: Surface) {
