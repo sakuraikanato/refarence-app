@@ -1,0 +1,295 @@
+mod canvas;
+mod picture;
+
+use crate::{
+    images,
+    workspace::{MAX_TABS, MAX_WINDOWS, WindowId, Workspace},
+};
+use egui::{Color32, RichText, Ui};
+use picture::{Action, Picture, Request};
+use std::{collections::HashMap, sync::mpsc};
+
+pub struct Viewer {
+    workspace: Workspace,
+    pictures: HashMap<WindowId, Picture>,
+    actions: mpsc::Sender<Action>,
+    receive: mpsc::Receiver<Action>,
+    loader: mpsc::Sender<Request>,
+    edit_name: Option<String>,
+    confirm_delete: bool,
+}
+
+impl Viewer {
+    pub fn new(ctx: &egui::Context) -> Self {
+        let (actions, receive) = mpsc::channel();
+        Self {
+            loader: picture::start_loader(ctx.clone(), actions.clone()),
+            workspace: Workspace::default(),
+            pictures: HashMap::new(),
+            actions,
+            receive,
+            edit_name: None,
+            confirm_delete: false,
+        }
+    }
+
+    fn handle(&mut self, ctx: &egui::Context, action: Action) {
+        match action {
+            Action::Pick(id) => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("画像", images::EXTENSIONS)
+                    .pick_file()
+                {
+                    self.handle(ctx, Action::Open(id, path));
+                }
+            }
+            Action::Open(id, path) => {
+                if let Some(picture) = self.pictures.get_mut(&id)
+                    && !picture.loading
+                {
+                    picture.error = None;
+                    let limit = ctx.input(|input| input.max_texture_side as u32);
+                    picture.loading = self.loader.send(Request { id, path, limit }).is_ok();
+                    if !picture.loading {
+                        picture.error =
+                            Some("読み込み処理が停止しました。アプリを再起動してください。");
+                    }
+                }
+            }
+            Action::Ready(id, path, result) => {
+                // A window can close while its image is being decoded.
+                if let Some(picture) = self.pictures.get_mut(&id) {
+                    picture.loading = false;
+                    match result {
+                        Ok(image) => {
+                            let texture = ctx.load_texture(
+                                format!("{id:?}"),
+                                image,
+                                egui::TextureOptions::LINEAR,
+                            );
+                            picture.replace(path, texture);
+                        }
+                        Err(error) => picture.error = Some(error),
+                    }
+                    ctx.request_repaint_of(egui::ViewportId::from_hash_of(id));
+                }
+            }
+            Action::Close(id) => {
+                self.pictures.remove(&id);
+                self.workspace.close_window(id);
+            }
+        }
+    }
+
+    fn tabs(&mut self, ui: &mut Ui) {
+        let mut select = None;
+        ui.horizontal(|ui| {
+            let width = ui.available_width();
+            egui::ScrollArea::horizontal()
+                .max_width(width - 44.)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        for (index, tab) in self.workspace.tabs().iter().enumerate() {
+                            let active = self.workspace.active_index() == index;
+                            if ui.selectable_label(active, tab.title()).clicked() {
+                                select = Some(index);
+                            }
+                        }
+                    });
+                });
+            if ui
+                .add_enabled(
+                    self.workspace.tabs().len() < MAX_TABS,
+                    egui::Button::new("＋"),
+                )
+                .on_hover_text("タブを追加")
+                .clicked()
+            {
+                self.workspace.add_tab();
+                self.edit_name = None;
+            }
+        });
+        if let Some(index) = select {
+            self.workspace.select(index);
+            self.edit_name = None;
+        }
+        let Some(tab) = self.workspace.active() else {
+            return;
+        };
+        if let Some(name) = &mut self.edit_name {
+            let mut done = false;
+            ui.horizontal(|ui| {
+                let response = ui.add(
+                    egui::TextEdit::singleline(name)
+                        .char_limit(32)
+                        .desired_width(210.),
+                );
+                if ui.button("保存").clicked()
+                    || (response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                {
+                    self.workspace.rename(name);
+                    done = true;
+                }
+                done |= ui.button("取消").clicked();
+            });
+            if done {
+                self.edit_name = None;
+            }
+        } else {
+            ui.horizontal(|ui| {
+                if ui.small_button("名前を変更").clicked() {
+                    self.edit_name = Some(tab.name.clone());
+                }
+                if ui.small_button("タブを削除").clicked() {
+                    self.confirm_delete = true;
+                }
+            });
+        }
+        if self.confirm_delete
+            && let Some(tab) = self.workspace.active()
+        {
+            let response = egui::Modal::new(egui::Id::unique("delete_tab")).show(ui.ctx(), |ui| {
+                ui.heading("タブを削除しますか？");
+                ui.label(format!(
+                    "{} の画像ウィンドウを{}枚閉じます。",
+                    tab.title(),
+                    tab.windows.len()
+                ));
+                ui.label("元の画像ファイルは残ります。");
+                ui.horizontal(|ui| {
+                    if ui.button("キャンセル").clicked() {
+                        ui.close();
+                    }
+                    if ui.button("削除").clicked() {
+                        ui.close();
+                        return true;
+                    }
+                    false
+                })
+                .inner
+            });
+            if response.should_close() {
+                self.confirm_delete = false;
+            }
+            if response.inner
+                && let Some(tab) = self.workspace.remove_active()
+            {
+                for id in tab.windows {
+                    self.pictures.remove(&id);
+                }
+            }
+        }
+    }
+
+    fn manager(&mut self, ui: &mut Ui) {
+        ui.spacing_mut().item_spacing = egui::vec2(8., 8.);
+        ui.spacing_mut().button_padding = egui::vec2(9., 5.);
+        ui.horizontal(|ui| {
+            ui.heading("参考画像");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let count = self.workspace.active().map_or(0, |t| t.windows.len());
+                ui.weak(format!("{count} / {MAX_WINDOWS} 枚"));
+            });
+        });
+        self.tabs(ui);
+        ui.separator();
+        let current = self
+            .workspace
+            .active()
+            .map(|tab| tab.windows.clone())
+            .unwrap_or_default();
+        let enabled = current.len() < MAX_WINDOWS;
+        let add =
+            egui::Button::new(RichText::new("＋  画像ウィンドウを追加").color(Color32::WHITE))
+                .fill(Color32::from_rgb(17, 113, 108))
+                .corner_radius(6)
+                .min_size(egui::vec2(ui.available_width(), 36.));
+        if ui.add_enabled(enabled, add).clicked()
+            && let Some(id) = self.workspace.add_window()
+        {
+            self.pictures.insert(id, Picture::default());
+            ui.ctx().request_repaint();
+        }
+        if current.is_empty() {
+            ui.vertical_centered(|ui| {
+                ui.add_space(50.);
+                ui.strong("参考画像を並べて表示");
+                ui.label("ウィンドウを追加して画像を選びます。");
+                ui.weak("各ウィンドウに画像をドロップすることもできます。");
+            });
+        }
+        let mut action = None;
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            for (index, id) in current.into_iter().enumerate() {
+                let picture = &self.pictures[&id];
+                ui.push_id(id, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.weak(format!("{:02}", index + 1));
+                        if let Some(texture) = &picture.texture {
+                            ui.add(
+                                egui::Image::new(texture)
+                                    .fit_to_exact_size(egui::vec2(34., 34.))
+                                    .maintain_aspect_ratio(true),
+                            );
+                        }
+                        let name = picture.title();
+                        if ui
+                            .add_sized(
+                                [108., 30.],
+                                egui::Label::new(&name)
+                                    .truncate()
+                                    .sense(egui::Sense::click()),
+                            )
+                            .on_hover_text(&name)
+                            .clicked()
+                        {
+                            ui.ctx().send_viewport_cmd_to(
+                                egui::ViewportId::from_hash_of(id),
+                                egui::ViewportCommand::Focus,
+                            );
+                        }
+                        let pick = if picture.path.is_some() {
+                            "画像を変更"
+                        } else {
+                            "画像を選ぶ"
+                        };
+                        if ui
+                            .add_enabled(!picture.loading, egui::Button::new(pick))
+                            .clicked()
+                        {
+                            action = Some(Action::Pick(id));
+                        }
+                        if ui
+                            .button("×")
+                            .on_hover_text("このウィンドウを閉じる")
+                            .clicked()
+                        {
+                            action = Some(Action::Close(id));
+                        }
+                    });
+                    ui.separator();
+                });
+            }
+        });
+        if let Some(action) = action {
+            self.handle(ui.ctx(), action);
+            ui.ctx().request_repaint();
+        }
+    }
+}
+
+impl eframe::App for Viewer {
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        while let Ok(action) = self.receive.try_recv() {
+            self.handle(ui.ctx(), action);
+        }
+        egui::CentralPanel::default()
+            .frame(egui::Frame::central_panel(ui.style()).inner_margin(16))
+            .show(ui, |ui| self.manager(ui));
+        if let Some(tab) = self.workspace.active() {
+            for &id in &tab.windows {
+                self.pictures[&id].show(ui.ctx(), id, self.actions.clone());
+            }
+        }
+    }
+}
