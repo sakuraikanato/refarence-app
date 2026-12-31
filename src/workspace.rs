@@ -1,11 +1,15 @@
 //! Tab names, ordering and membership. Native window handles live outside this module.
 
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+
 pub const MAX_TABS: usize = 20;
 pub const MAX_WINDOWS: usize = 16;
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 pub struct WindowId(u64);
 
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Tab {
     number: usize,
     pub name: String,
@@ -22,7 +26,7 @@ impl Tab {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Clone, Serialize, Deserialize)]
 pub struct Workspace {
     tabs: Vec<Tab>,
     selected: usize,
@@ -30,6 +34,24 @@ pub struct Workspace {
 }
 
 impl Workspace {
+    pub fn valid(&self, ids: BTreeSet<WindowId>) -> bool {
+        let mut numbers = BTreeSet::new();
+        let mut windows = BTreeSet::new();
+        self.tabs.len() <= MAX_TABS
+            && self.selected < self.tabs.len().max(1)
+            && self.next_window < u64::MAX - 1000000
+            && self.tabs.iter().all(|t| {
+                (1..=MAX_TABS).contains(&t.number)
+                    && numbers.insert(t.number)
+                    && t.name.chars().count() <= 32
+                    && t.windows.len() <= MAX_WINDOWS
+                    && t.windows
+                        .iter()
+                        .all(|&id| id.0 > 0 && id.0 <= self.next_window && windows.insert(id))
+            })
+            && ids == windows
+    }
+
     pub fn tabs(&self) -> &[Tab] {
         &self.tabs
     }

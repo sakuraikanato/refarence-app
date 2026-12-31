@@ -3,7 +3,8 @@ use egui::{Color32, Rect, TextureHandle, Ui, Vec2, pos2, vec2};
 
 #[derive(Default)]
 pub struct Canvas {
-    pub position: Option<egui::Pos2>,
+    pub placement: Option<crate::layout::Placement>,
+    pub focused: bool,
     pub size: Option<Vec2>,
     pub view: View,
 }

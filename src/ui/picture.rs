@@ -4,10 +4,17 @@ use std::{
 };
 
 use super::canvas::Canvas;
-use crate::{images, workspace::WindowId};
+use crate::{
+    images,
+    layout::{Placement, Screen},
+    platform,
+    storage::SavedPicture,
+    workspace::WindowId,
+};
 use egui::{Color32, TextureHandle, ViewportBuilder, ViewportId};
 
 pub enum Action {
+    Raised(WindowId),
     Move(WindowId, usize),
     Pick(WindowId),
     Open(WindowId, PathBuf),
@@ -41,6 +48,7 @@ pub fn start_loader(ctx: egui::Context, actions: mpsc::Sender<Action>) -> mpsc::
 
 #[derive(Default)]
 pub struct Picture {
+    pub order: u64,
     pub path: Option<PathBuf>,
     pub failed_path: Option<PathBuf>,
     pub texture: Option<TextureHandle>,
@@ -50,6 +58,22 @@ pub struct Picture {
 }
 
 impl Picture {
+    pub fn restore(saved: SavedPicture) -> Self {
+        let picture = Self {
+            path: saved.path,
+            order: saved.order,
+            ..Self::default()
+        };
+        picture.canvas.lock().unwrap().placement = saved.placement;
+        picture
+    }
+    pub fn save(&self) -> SavedPicture {
+        SavedPicture {
+            path: self.path.clone(),
+            placement: self.canvas.lock().unwrap().placement,
+            order: self.order,
+        }
+    }
     pub fn title(&self) -> String {
         self.path
             .as_ref()
@@ -61,11 +85,14 @@ impl Picture {
     }
 
     pub fn replace(&mut self, path: PathBuf, texture: TextureHandle) {
+        let keep_view = self.texture.is_none() && self.path.as_ref() == Some(&path);
         self.texture = Some(texture);
         self.path = Some(path);
         self.error = None;
         // Changing an image resets the view, never the native window geometry.
-        self.canvas.lock().unwrap().view = Default::default();
+        if !keep_view {
+            self.canvas.lock().unwrap().view = Default::default();
+        }
     }
 
     pub fn show(
@@ -74,6 +101,7 @@ impl Picture {
         id: WindowId,
         actions: mpsc::Sender<Action>,
         destinations: Vec<(usize, String)>,
+        target: Option<(Screen, Placement)>,
     ) {
         let mut builder = ViewportBuilder::default()
             .with_title(self.title())
@@ -83,11 +111,16 @@ impl Picture {
             .with_maximize_button(false)
             .with_active(false);
         {
-            let canvas = self.canvas.lock().unwrap();
-            builder = builder.with_inner_size(canvas.size.unwrap_or(egui::vec2(400., 300.)));
-            if let Some(position) = canvas.position {
-                builder = builder.with_position(position);
+            let mut canvas = self.canvas.lock().unwrap();
+            if let Some((screen, initial)) = target {
+                let placement = canvas.placement.unwrap_or(initial).restore(screen, false);
+                canvas.placement = Some(placement);
+                canvas.size = Some(placement.size.into());
+                builder = builder
+                    .with_position(placement.position(screen))
+                    .with_max_inner_size(screen.max_inner());
             }
+            builder = builder.with_inner_size(canvas.size.unwrap_or(egui::vec2(400., 300.)));
         }
         let texture = self.texture.clone();
         let canvas = self.canvas.clone();
@@ -104,16 +137,51 @@ impl Picture {
                 notify(Action::Close(id));
                 return;
             }
-            let (position, size) = ui.input(|i| {
-                (
-                    i.viewport().outer_rect.map(|r| r.min),
-                    i.viewport().inner_rect.map(|r| r.size()),
-                )
-            });
+            let info = ui.input(|i| i.viewport().clone());
             {
-                let mut canvas = canvas.lock().unwrap();
-                canvas.position = position.or(canvas.position);
-                canvas.size = size.filter(|s| s.x > 0.0 && s.y > 0.0).or(canvas.size);
+                let mut c = canvas.lock().unwrap();
+                let focused = info.focused.unwrap_or(false);
+                if focused && !c.focused {
+                    notify(Action::Raised(id));
+                }
+                c.focused = focused;
+                if let (Some((screen, _)), Some(outer), Some(inner)) =
+                    (target, info.outer_rect, info.inner_rect)
+                    && inner.is_positive()
+                    && info.minimized != Some(true)
+                {
+                    let scale = platform::desktop_scale(info.native_pixels_per_point);
+                    if platform::dragging() {
+                        ui.ctx()
+                            .request_repaint_after(std::time::Duration::from_millis(90));
+                    } else if screen.contains((outer.center() * scale).into()) {
+                        let measured = screen.observe(
+                            (outer.min * scale).into(),
+                            inner.size().into(),
+                            outer.size().into(),
+                        );
+                        let fitted = measured.restore(screen, false);
+                        c.size = Some(fitted.size.into());
+                        c.placement = Some(fitted);
+                        if measured != fitted {
+                            ui.ctx()
+                                .send_viewport_cmd(egui::ViewportCommand::OuterPosition(
+                                    fitted.position(screen).into(),
+                                ));
+                            if measured.size != fitted.size {
+                                ui.ctx().send_viewport_cmd(egui::ViewportCommand::InnerSize(
+                                    fitted.size.into(),
+                                ));
+                            }
+                        }
+                    } else if let Some(p) = c.placement {
+                        let pos = p.position(screen).map(|v| v * screen.scale / scale);
+                        ui.ctx()
+                            .send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos.into()));
+                        ui.ctx()
+                            .send_viewport_cmd(egui::ViewportCommand::InnerSize(p.size.into()));
+                    }
+                }
             }
             if !loading
                 && let Some(path) = ui.input(|i| match i.raw.dropped_files.as_slice() {
