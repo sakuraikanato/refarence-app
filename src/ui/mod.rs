@@ -1,5 +1,6 @@
 mod canvas;
 mod picture;
+mod work;
 
 use crate::{
     images,
@@ -17,6 +18,8 @@ use std::{
 };
 
 pub struct Viewer {
+    work: work::Work,
+    focused: bool,
     instance: Instance,
     store: Store,
     last_save: Instant,
@@ -45,6 +48,8 @@ impl Viewer {
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
         let (actions, receive) = mpsc::channel();
         Self {
+            work: work::Work::new(ctx),
+            focused: false,
             loader: picture::start_loader(ctx.clone(), actions.clone()),
             instance,
             store,
@@ -182,6 +187,7 @@ impl Viewer {
             self.notice = Some("初期化できません。設定の書き込み権限を確認してください。".into());
             return;
         }
+        self.work.clear();
         self.workspace = Workspace::default();
         self.pictures.clear();
         self.edit_name = None;
@@ -195,6 +201,7 @@ impl Viewer {
     fn handle(&mut self, ctx: &egui::Context, action: Action) {
         match action {
             Action::Raised(id) => {
+                platform::raise_group();
                 if let Some(p) = self.pictures.get_mut(&id) {
                     self.order += 1;
                     p.order = self.order;
@@ -405,6 +412,7 @@ impl Viewer {
                 }
             });
         }
+        self.work.show(ui);
         self.tabs(ui);
         ui.separator();
         let current = self
@@ -510,6 +518,28 @@ impl eframe::App for Viewer {
                 }
             }
         }
+        if !platform::permitted() {
+            self.store.log("work", "permission_lost");
+            self.save_session(false);
+            crate::alert(platform::PERMISSION_HELP);
+            std::process::exit(1);
+        }
+        if self.work.poll(ctx, minimized) {
+            let level = self.work.level();
+            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(level));
+            if let Some(tab) = self.workspace.active() {
+                for id in &tab.windows {
+                    ctx.send_viewport_cmd_to(
+                        egui::ViewportId::from_hash_of(id),
+                        egui::ViewportCommand::WindowLevel(level),
+                    );
+                }
+            }
+        }
+        if info.focused == Some(true) && !self.focused {
+            platform::raise_group();
+        }
+        self.focused = info.focused.unwrap_or(false);
         if self.instance.activate() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -584,6 +614,7 @@ impl eframe::App for Viewer {
                     self.actions.clone(),
                     destinations.clone(),
                     target,
+                    self.work.level(),
                 );
             }
         }

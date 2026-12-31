@@ -60,3 +60,200 @@ pub fn screens() -> Vec<Screen> {
 pub fn dragging() -> bool {
     unsafe { GetAsyncKeyState(VK_LBUTTON as i32) < 0 }
 }
+
+use super::{Candidate, State};
+use windows_sys::Win32::{
+    Graphics::Dwm::*,
+    System::Threading::*,
+    UI::{Shell::*, WindowsAndMessaging::*},
+};
+
+#[derive(Clone, PartialEq)]
+pub struct Key {
+    handle: usize,
+    pid: u32,
+    thread: u32,
+}
+
+pub fn permitted() -> bool {
+    true
+} // Win32 desktop window enumeration requires no extra permission.
+
+fn owner(hwnd: HWND) -> Key {
+    let mut pid = 0;
+    let thread = unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+    Key {
+        handle: hwnd as usize,
+        pid,
+        thread,
+    }
+}
+
+fn visible_windows() -> Vec<Key> {
+    unsafe extern "system" fn collect(hwnd: HWND, data: LPARAM) -> i32 {
+        unsafe {
+            if IsWindowVisible(hwnd) == 0 || hwnd == GetShellWindow() {
+                return 1;
+            }
+            let mut cloaked = 0u32;
+            DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_CLOAKED as u32,
+                (&mut cloaked as *mut u32).cast(),
+                4,
+            );
+            if cloaked == 0 {
+                (*(data as *mut Vec<Key>)).push(owner(hwnd));
+            }
+        }
+        1
+    }
+    let mut windows = Vec::new();
+    unsafe {
+        EnumWindows(Some(collect), &mut windows as *mut _ as LPARAM);
+    }
+    windows
+}
+
+fn app_info(pid: u32) -> Option<(String, Option<egui::ColorImage>)> {
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return None;
+        }
+        let mut path = vec![0u16; 32768];
+        let mut len = path.len() as u32 - 1;
+        let ok = QueryFullProcessImageNameW(process, 0, path.as_mut_ptr(), &mut len);
+        CloseHandle(process);
+        if ok == 0 {
+            return None;
+        }
+        let path_str = String::from_utf16_lossy(&path[..len as usize]);
+        let app = std::path::Path::new(&path_str)
+            .file_stem()?
+            .to_string_lossy()
+            .into_owned();
+        let mut info: SHFILEINFOW = std::mem::zeroed();
+        let mut icon = None;
+        if SHGetFileInfoW(
+            path.as_ptr(),
+            0,
+            &mut info,
+            size_of::<SHFILEINFOW>() as u32,
+            SHGFI_ICON,
+        ) != 0
+            && !info.hIcon.is_null()
+        {
+            let dc = CreateCompatibleDC(ptr::null_mut());
+            let mut bmi: BITMAPINFO = std::mem::zeroed();
+            bmi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+            bmi.bmiHeader.biWidth = 32;
+            bmi.bmiHeader.biHeight = -32;
+            bmi.bmiHeader.biPlanes = 1;
+            bmi.bmiHeader.biBitCount = 32;
+            let mut pixels = ptr::null_mut();
+            let bitmap =
+                CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &mut pixels, ptr::null_mut(), 0);
+            if !bitmap.is_null() {
+                let previous = SelectObject(dc, bitmap);
+                std::ptr::write_bytes(pixels.cast::<u8>(), 0, 4096);
+                if DrawIconEx(dc, 0, 0, info.hIcon, 32, 32, 0, ptr::null_mut(), DI_NORMAL) != 0 {
+                    GdiFlush();
+                    let rgba = std::slice::from_raw_parts_mut(pixels.cast::<u8>(), 4096);
+                    for px in rgba.as_chunks_mut::<4>().0 {
+                        px.swap(0, 2);
+                    }
+                    icon = Some(egui::ColorImage::from_rgba_premultiplied([32, 32], rgba));
+                }
+                SelectObject(dc, previous);
+                DeleteObject(bitmap);
+            }
+            DeleteDC(dc);
+            DestroyIcon(info.hIcon);
+        }
+        Some((app, icon))
+    }
+}
+
+pub fn candidates() -> Vec<Candidate> {
+    visible_windows()
+        .into_iter()
+        .filter_map(|key| {
+            let hwnd = key.handle as HWND;
+            if key.pid == std::process::id() {
+                return None;
+            }
+            let mut title = [0; 1024];
+            let len = unsafe {
+                if !GetWindow(hwnd, GW_OWNER).is_null()
+                    || (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32
+                        & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE))
+                        != 0
+                {
+                    return None;
+                }
+                let mut class = [0; 128];
+                let n = GetClassNameW(hwnd, class.as_mut_ptr(), 128);
+                if matches!(
+                    String::from_utf16_lossy(&class[..n as usize]).as_str(),
+                    "#32770" | "Shell_TrayWnd" | "Progman" | "WorkerW"
+                ) {
+                    return None;
+                }
+                GetWindowTextW(hwnd, title.as_mut_ptr(), 1024)
+            };
+            if len <= 0 {
+                return None;
+            }
+            let (app, icon) = app_info(key.pid)?;
+            Some(Candidate {
+                key,
+                title: String::from_utf16_lossy(&title[..len as usize]),
+                app,
+                icon,
+            })
+        })
+        .collect()
+}
+
+pub fn state(key: &Key) -> State {
+    let hwnd = key.handle as HWND;
+    unsafe {
+        if IsWindow(hwnd) == 0 || owner(hwnd) != *key {
+            State::Closed
+        } else if IsIconic(hwnd) != 0 {
+            State::Minimized
+        } else if GetForegroundWindow() == hwnd
+            && IsWindowEnabled(hwnd) != 0
+            && IsWindowVisible(hwnd) != 0
+        {
+            State::Foreground
+        } else {
+            State::Inactive
+        }
+    }
+}
+pub fn raise_group() {
+    unsafe {
+        let foreground = GetForegroundWindow();
+        if owner(foreground).pid != std::process::id() {
+            return;
+        }
+        let mut after = foreground;
+        for key in visible_windows() {
+            let hwnd = key.handle as HWND;
+            if key.pid == std::process::id() && hwnd != foreground && IsIconic(hwnd) == 0 {
+                SetWindowPos(
+                    hwnd,
+                    after,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                );
+                after = hwnd;
+            }
+        }
+    }
+}

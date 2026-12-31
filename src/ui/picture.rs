@@ -102,10 +102,12 @@ impl Picture {
         actions: mpsc::Sender<Action>,
         destinations: Vec<(usize, String)>,
         target: Option<(Screen, Placement)>,
+        level: egui::WindowLevel,
     ) {
         let mut builder = ViewportBuilder::default()
             .with_title(self.title())
             .with_taskbar(false)
+            .with_window_level(level)
             .with_min_inner_size([160., 120.])
             .with_minimize_button(false)
             .with_maximize_button(false)

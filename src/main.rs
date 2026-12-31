@@ -35,6 +35,9 @@ fn start() -> Result<(), &'static str> {
     let Some(instance) = storage::Instance::acquire().map_err(|_| denied)? else {
         return Ok(());
     };
+    if !platform::permitted() {
+        return Err(platform::PERMISSION_HELP);
+    }
     let exe = std::env::current_exe().map_err(|_| denied)?;
     let dir = storage::install_dir(&exe).join(storage::SETTINGS);
     let mut store = storage::Store::open(dir).map_err(|_| denied)?;

@@ -14,3 +14,20 @@ pub fn desktop_scale(native: Option<f32>) -> f32 {
         1.
     }
 }
+
+pub struct Candidate {
+    pub key: Key,
+    pub app: String,
+    pub title: String,
+    pub icon: Option<egui::ColorImage>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum State {
+    Closed,
+    Minimized,
+    Inactive,
+    Foreground,
+}
+
+pub const PERMISSION_HELP: &str = "作業ウィンドウの識別にアクセシビリティ権限が必要です。「システム設定」→「プライバシーとセキュリティ」→「アクセシビリティ」で参考画像ビューアを許可して再起動してください。";
