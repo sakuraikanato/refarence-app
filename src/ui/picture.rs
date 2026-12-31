@@ -3,7 +3,7 @@ use std::{
     sync::{Arc, Mutex, mpsc},
 };
 
-use super::canvas::Canvas;
+use super::canvas::{Canvas, Surface};
 use crate::{
     images,
     layout::{Placement, Screen},
@@ -11,14 +11,14 @@ use crate::{
     storage::SavedPicture,
     workspace::WindowId,
 };
-use egui::{Color32, TextureHandle, ViewportBuilder, ViewportId};
+use egui::{Color32, ViewportBuilder, ViewportId};
 
 pub enum Action {
     Raised(WindowId),
     Move(WindowId, usize),
     Pick(WindowId),
     Open(WindowId, PathBuf),
-    Ready(WindowId, PathBuf, Result<egui::ColorImage, &'static str>),
+    Ready(WindowId, PathBuf, Result<images::Decoded, &'static str>),
     Close(WindowId),
 }
 
@@ -33,10 +33,8 @@ pub fn start_loader(ctx: egui::Context, actions: mpsc::Sender<Action>) -> mpsc::
     let (send, receive) = mpsc::channel::<Request>();
     std::thread::spawn(move || {
         for Request { id, path, limit } in receive {
-            let pixels = images::decode(&path, limit).map(|rgba| {
-                let size = [rgba.width() as usize, rgba.height() as usize];
-                egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw())
-            });
+            let pixels = std::panic::catch_unwind(|| images::decode(&path, limit))
+                .unwrap_or(Err(images::INVALID));
             if actions.send(Action::Ready(id, path, pixels)).is_err() {
                 break;
             }
@@ -51,7 +49,7 @@ pub struct Picture {
     pub order: u64,
     pub path: Option<PathBuf>,
     pub failed_path: Option<PathBuf>,
-    pub texture: Option<TextureHandle>,
+    pub texture: Option<Arc<Surface>>,
     pub loading: bool,
     pub error: Option<&'static str>,
     canvas: Arc<Mutex<Canvas>>,
@@ -84,9 +82,14 @@ impl Picture {
             )
     }
 
-    pub fn replace(&mut self, path: PathBuf, texture: TextureHandle) {
+    pub fn unload(&mut self) {
+        self.texture = None;
+        self.canvas.lock().unwrap().clear_cache();
+    }
+    pub fn replace(&mut self, path: PathBuf, texture: Surface) {
         let keep_view = self.texture.is_none() && self.path.as_ref() == Some(&path);
-        self.texture = Some(texture);
+        self.canvas.lock().unwrap().clear_cache();
+        self.texture = Some(Arc::new(texture));
         self.path = Some(path);
         self.error = None;
         // Changing an image resets the view, never the native window geometry.
@@ -285,10 +288,14 @@ mod tests {
         let size = egui::vec2(540., 320.);
         picture.canvas.lock().unwrap().size = Some(size);
         for resolution in [[100, 25], [25, 100]] {
-            let texture = ctx.load_texture(
-                "test",
-                egui::ColorImage::filled(resolution, Color32::WHITE),
-                egui::TextureOptions::LINEAR,
+            let texture = Surface::upload(
+                &ctx,
+                images::Decoded {
+                    resolution,
+                    preview: egui::ColorImage::filled([1, 1], Color32::WHITE),
+                    tiles: vec![],
+                    vector: None,
+                },
             );
             picture.replace("test.png".into(), texture);
             let mut canvas = picture.canvas.lock().unwrap();

@@ -97,3 +97,37 @@ void rv_raise_group(void) {
             [w orderWindow:NSWindowBelow relativeTo:key.windowNumber];
     }
 }
+
+#import <ImageIO/ImageIO.h>
+// ImageIO reads only the in-memory bytes. Let Core Graphics convert embedded color to sRGB.
+bool rv_decode(const uint8_t *bytes, size_t count, uint32_t *w, uint32_t *h, uint8_t *out) {
+    @autoreleasepool {
+        NSData *data = [NSData dataWithBytesNoCopy:(void *)bytes length:count freeWhenDone:NO];
+        CGImageSourceRef src = CGImageSourceCreateWithData((__bridge CFDataRef)data,NULL);
+        if (!src) return false;
+        NSDictionary *props = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(src,0,NULL));
+        uint32_t width=[props[(__bridge id)kCGImagePropertyPixelWidth] unsignedIntValue];
+        uint32_t height=[props[(__bridge id)kCGImagePropertyPixelHeight] unsignedIntValue];
+        int orientation=[props[(__bridge id)kCGImagePropertyOrientation] intValue];
+        if (orientation >= 5 && orientation <= 8) {uint32_t t=width;width=height;height=t;}
+        if (!out) {
+            *w=width; *h=height; CFRelease(src); return width && height;
+        }
+        if (width != *w || height != *h) {CFRelease(src); return false;}
+        NSDictionary *opts=@{(__bridge id)kCGImageSourceCreateThumbnailFromImageAlways:@YES,
+                             (__bridge id)kCGImageSourceCreateThumbnailWithTransform:@YES,
+                             (__bridge id)kCGImageSourceThumbnailMaxPixelSize:@(MAX(width,height))};
+        CGImageRef image=CGImageSourceCreateThumbnailAtIndex(src,0,(__bridge CFDictionaryRef)opts);
+        CFRelease(src);
+        if (!image) return false;
+        CGColorSpaceRef srgb=CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        CGContextRef ctx=CGBitmapContextCreate(out,width,height,8,width*4,srgb,kCGImageAlphaPremultipliedLast|kCGBitmapByteOrder32Big);
+        CGColorSpaceRelease(srgb);
+        if (ctx) {
+            CGContextDrawImage(ctx,CGRectMake(0,0,width,height),image);
+            CGContextRelease(ctx);
+        }
+        CGImageRelease(image);
+        return ctx != NULL;
+    }
+}

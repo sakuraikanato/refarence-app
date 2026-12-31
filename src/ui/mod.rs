@@ -9,6 +9,7 @@ use crate::{
     storage::{Instance, Session, Store},
     workspace::{MAX_TABS, MAX_WINDOWS, WindowId, Workspace},
 };
+use canvas::Surface;
 use egui::{Color32, RichText, Ui};
 use picture::{Action, Picture, Request};
 use std::{
@@ -240,11 +241,7 @@ impl Viewer {
                     picture.loading = false;
                     match result {
                         Ok(image) => {
-                            let texture = ctx.load_texture(
-                                format!("{id:?}"),
-                                image,
-                                egui::TextureOptions::LINEAR,
-                            );
+                            let texture = Surface::upload(ctx, image);
                             picture.replace(path, texture);
                         }
                         Err(error) => {
@@ -453,7 +450,7 @@ impl Viewer {
                     ui.weak(format!("{:02}", index + 1));
                     if let Some(texture) = &picture.texture {
                         ui.add(
-                            egui::Image::new(texture)
+                            egui::Image::new(&texture.preview)
                                 .fit_to_exact_size(egui::vec2(34., 34.))
                                 .maintain_aspect_ratio(true),
                         );
@@ -581,7 +578,9 @@ impl eframe::App for Viewer {
         let mut load = vec![];
         for (&id, p) in &mut self.pictures {
             if !active.contains(&id) {
-                p.texture = None;
+                if p.texture.is_some() {
+                    p.unload();
+                }
             } else if p.texture.is_none()
                 && !p.loading
                 && p.error.is_none()

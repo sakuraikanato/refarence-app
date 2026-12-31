@@ -257,3 +257,57 @@ pub fn raise_group() {
         }
     }
 }
+
+pub fn modern_image(data: &[u8]) -> Result<image::RgbaImage, &'static str> {
+    use crate::images::{INVALID, convert_icc, validate};
+    use ::windows::Win32::{Graphics::Imaging::*, System::Com::*};
+    const CODEC: &str =
+        "HEIF・AVIFを開けません。画像とWindowsのHEIF、HEVC、AV1の拡張機能を確認してください。";
+    struct Apartment;
+    impl Drop for Apartment {
+        fn drop(&mut self) {
+            unsafe { CoUninitialize() }
+        }
+    }
+    // The COM objects are dropped before the apartment and the borrowed byte slice.
+    unsafe {
+        CoInitializeEx(None, COINIT_MULTITHREADED)
+            .ok()
+            .map_err(|_| CODEC)?;
+        let _apartment = Apartment;
+        let factory: IWICImagingFactory =
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
+                .map_err(|_| CODEC)?;
+        let stream = factory.CreateStream().map_err(|_| CODEC)?;
+        stream.InitializeFromMemory(data).map_err(|_| INVALID)?;
+        let decoder = factory
+            .CreateDecoderFromStream(&stream, ptr::null(), WICDecodeMetadataCacheOnDemand)
+            .map_err(|_| CODEC)?;
+        let frame = decoder.GetFrame(0).map_err(|_| CODEC)?;
+        let (mut w, mut h) = (0, 0);
+        frame.GetSize(&mut w, &mut h).map_err(|_| INVALID)?;
+        validate(w, h)?;
+        let source =
+            WICConvertBitmapSource(&GUID_WICPixelFormat32bppRGBA, &frame).map_err(|_| CODEC)?;
+        let mut image = image::RgbaImage::new(w, h);
+        source
+            .CopyPixels(ptr::null(), w * 4, image.as_mut())
+            .map_err(|_| INVALID)?;
+        let mut contexts = [factory.CreateColorContext().ok()];
+        let mut n = 0;
+        if contexts[0].is_some()
+            && frame.GetColorContexts(&mut contexts, &mut n).is_ok()
+            && n > 0
+            && let Some(context) = &contexts[0]
+        {
+            let mut len = 0;
+            if context.GetProfileBytes(&mut [], &mut len).is_ok() && (1..=4194304).contains(&len) {
+                let mut profile = vec![0; len as usize];
+                if context.GetProfileBytes(&mut profile, &mut len).is_ok() {
+                    convert_icc(&mut image, &profile);
+                }
+            }
+        }
+        Ok(image)
+    }
+}

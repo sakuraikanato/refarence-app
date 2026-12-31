@@ -93,3 +93,30 @@ pub fn state(key: &Key) -> State {
 pub fn raise_group() {
     unsafe { rv_raise_group() }
 }
+
+pub fn modern_image(data: &[u8]) -> Result<image::RgbaImage, &'static str> {
+    unsafe extern "C" {
+        fn rv_decode(bytes: *const u8, len: usize, w: *mut u32, h: *mut u32, out: *mut u8) -> bool;
+    }
+    let (mut w, mut h) = (0, 0);
+    let read =
+        |w: &mut u32, h: &mut u32, out| unsafe { rv_decode(data.as_ptr(), data.len(), w, h, out) };
+    if !read(&mut w, &mut h, std::ptr::null_mut()) {
+        return Err(crate::images::INVALID);
+    }
+    crate::images::validate(w, h)?;
+    let mut image = image::RgbaImage::new(w, h);
+    // The bridge checks the dimensions again before writing the allocated RGBA buffer.
+    if !read(&mut w, &mut h, image.as_mut_ptr()) {
+        return Err(crate::images::INVALID);
+    }
+    for p in image.pixels_mut() {
+        let a = p[3] as u32;
+        if a > 0 && a < 255 {
+            for v in &mut p.0[..3] {
+                *v = ((*v as u32 * 255 + a / 2) / a).min(255) as u8;
+            }
+        }
+    }
+    Ok(image)
+}
