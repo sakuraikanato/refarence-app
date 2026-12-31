@@ -21,6 +21,7 @@ use std::{
 pub struct Viewer {
     prompt: Option<crate::update::Prompt>,
     first_frame: bool,
+    erase_on_exit: bool,
     work: work::Work,
     focused: bool,
     instance: Instance,
@@ -54,6 +55,7 @@ impl Viewer {
         Self {
             prompt,
             first_frame: true,
+            erase_on_exit: false,
             work: work::Work::new(ctx),
             focused: false,
             loader: picture::start_loader(ctx.clone(), actions.clone()),
@@ -108,7 +110,11 @@ impl Viewer {
             use rfd::{MessageButtons, MessageDialog, MessageDialogResult as Reply};
             let answer = MessageDialog::new()
                 .set_title("終了前の保存")
-                .set_description(message)
+                .set_description(if cfg!(target_os = "windows") {
+                    format!("{message}\n「はい」で再試行、「いいえ」で保存せず終了します。")
+                } else {
+                    message.to_owned()
+                })
                 .set_buttons(MessageButtons::YesNoCancelCustom(
                     "再試行".into(),
                     "保存せず終了".into(),
@@ -401,6 +407,15 @@ impl Viewer {
                         ui.close();
                         self.reset_session(ui.ctx());
                     }
+                    if ui.button("設定とログを削除して終了").clicked() {
+                        ui.close();
+                        if rfd::MessageDialog::new().set_title("設定とログを削除しますか？")
+                            .set_description("タブ、画像の参照、配置、バックアップ、ログを削除して終了します。元画像は残ります。")
+                            .set_buttons(rfd::MessageButtons::OkCancel).show()==rfd::MessageDialogResult::Ok {
+                            self.erase_on_exit=true;
+                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                    }
                 });
                 let count = self.workspace.active().map_or(0, |t| t.windows.len());
                 ui.weak(format!("{count} / {MAX_WINDOWS} 枚"));
@@ -556,7 +571,15 @@ impl eframe::App for Viewer {
             self.handle(ctx, action);
         }
         if info.close_requested() {
-            if !self.save_session(true) {
+            if self.erase_on_exit {
+                self.erase_on_exit = false;
+                if self.store.erase().is_err() {
+                    self.notice = Some(
+                        "設定とログを削除できません。フォルダーの権限を確認してください。".into(),
+                    );
+                    ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                }
+            } else if !self.save_session(true) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             }
             return;

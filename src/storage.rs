@@ -136,7 +136,7 @@ impl Store {
         fs::create_dir_all(&dir)?;
         NamedTempFile::new_in(&dir)?;
         let store = Self { dir, last: None };
-        store.prune();
+        let _ = store.clean_logs(false);
         Ok(store)
     }
     pub fn load(&mut self) -> io::Result<(Session, Option<String>)> {
@@ -198,27 +198,30 @@ impl Store {
         self.last = None;
         Ok(())
     }
-    fn prune(&self) {
+    pub fn erase(&mut self) -> io::Result<()> {
+        self.clean_logs(true)?;
+        self.reset()
+    }
+    fn clean_logs(&self, all: bool) -> io::Result<()> {
         let today = now() / 86400;
-        let Ok(files) = fs::read_dir(&self.dir) else {
-            return;
-        };
-        for file in files.flatten() {
+        for entry in fs::read_dir(&self.dir)? {
+            let file = entry?;
             if let Some(day) = file
                 .file_name()
                 .to_str()
                 .and_then(|name| name.strip_prefix("error-"))
                 .and_then(|name| name.strip_suffix(".log"))
                 .and_then(|day| day.parse::<u64>().ok())
-                && !(today.saturating_sub(6)..=today).contains(&day)
+                && (all || !(today.saturating_sub(6)..=today).contains(&day))
             {
-                let _ = fs::remove_file(file.path());
+                remove(&file.path())?;
             }
         }
+        Ok(())
     }
     // Static operation and error identifiers only. Never log paths or window names.
     pub fn log(&self, op: &'static str, code: &'static str) {
-        self.prune();
+        let _ = self.clean_logs(false);
         let path = self.dir.join(format!("error-{}.log", now() / 86400));
         if let Ok(mut log) = File::options().create(true).append(true).open(path)
             && log.metadata().is_ok_and(|m| m.len() < 1_400_000)
@@ -278,6 +281,20 @@ mod tests {
                 .count(),
             2
         );
+    }
+    #[test]
+    fn erase_keeps_user_files_and_removes_only_owned_logs_and_settings() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut store = Store::open(tmp.path().to_owned()).unwrap();
+        let user = tmp.path().join("error-sketch.png");
+        fs::write(&user, b"original").unwrap();
+        fs::write(tmp.path().join("error-1.log"), b"expired").unwrap();
+        store.log("image", "decode_failed");
+        store.save(&Session::default()).unwrap();
+        assert!(!tmp.path().join("error-1.log").exists());
+        store.erase().unwrap();
+        assert_eq!(fs::read(user).unwrap(), b"original");
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
     }
     #[test]
     fn second_launch_wakes_the_lock_owner_only_once() {
