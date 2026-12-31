@@ -19,6 +19,8 @@ use std::{
 };
 
 pub struct Viewer {
+    prompt: Option<crate::update::Prompt>,
+    first_frame: bool,
     work: work::Work,
     focused: bool,
     instance: Instance,
@@ -45,10 +47,13 @@ impl Viewer {
         store: Store,
         state: Session,
         notice: Option<String>,
+        prompt: Option<crate::update::Prompt>,
     ) -> Self {
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
         let (actions, receive) = mpsc::channel();
         Self {
+            prompt,
+            first_frame: true,
             work: work::Work::new(ctx),
             focused: false,
             loader: picture::start_loader(ctx.clone(), actions.clone()),
@@ -502,6 +507,15 @@ impl Viewer {
 
 impl eframe::App for Viewer {
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        if !platform::permitted() {
+            self.store.log("work", "permission_lost");
+            self.save_session(false);
+            crate::alert(platform::PERMISSION_HELP);
+            std::process::exit(1);
+        }
+        if self.prompt.is_some() {
+            return;
+        }
         let info = ctx.input(|i| i.viewport().clone());
         let minimized = info.minimized.unwrap_or(false);
         if minimized != self.minimized {
@@ -514,12 +528,6 @@ impl eframe::App for Viewer {
                     );
                 }
             }
-        }
-        if !platform::permitted() {
-            self.store.log("work", "permission_lost");
-            self.save_session(false);
-            crate::alert(platform::PERMISSION_HELP);
-            std::process::exit(1);
         }
         if self.work.poll(ctx, minimized) {
             let level = self.work.level();
@@ -560,6 +568,20 @@ impl eframe::App for Viewer {
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        if let Some(prompt) = &mut self.prompt {
+            let status = egui::CentralPanel::default()
+                .show(ui, |ui| prompt.show(ui, &self.store))
+                .inner;
+            if !matches!(status, Ok(true)) {
+                self.prompt = None;
+                if let Err(reason) = status {
+                    self.store.log("update", "download_or_validation");
+                    self.notice = Some(reason.to_owned());
+                }
+                ui.ctx().request_repaint();
+            }
+            return;
+        }
         egui::CentralPanel::default()
             .frame(egui::Frame::central_panel(ui.style()).inner_margin(16))
             .show(ui, |ui| {
@@ -567,6 +589,10 @@ impl eframe::App for Viewer {
                     .auto_shrink([false, false])
                     .show(ui, |ui| self.manager(ui));
             });
+        if self.first_frame {
+            self.first_frame = false;
+            crate::update::confirm(&self.store.dir);
+        }
         if self.minimized {
             return;
         }

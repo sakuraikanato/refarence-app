@@ -66,6 +66,7 @@ jobs:
     env:
       RELEASE_VERSION: ${{ needs.validate.outputs.version }}
       MACOSX_DEPLOYMENT_TARGET: '14.0'
+      UPDATE_PUBLIC_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -97,6 +98,11 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.validate.outputs.commit }}
+          persist-credentials: false
+          sparse-checkout: packaging
       - uses: actions/download-artifact@v7
         with:
           pattern: installer-*
@@ -105,6 +111,8 @@ jobs:
       - name: Publish both installers on the existing tag
         env:
           GH_TOKEN: ${{ github.token }}
+          UPDATE_PUBLIC_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
+          UPDATE_PRIVATE_KEY: ${{ secrets.UPDATE_PRIVATE_KEY }}
           EXPECTED_COMMIT: ${{ needs.validate.outputs.commit }}
         shell: bash
         run: |
@@ -115,5 +123,15 @@ jobs:
           test -s "$pkg"
           test -s "$msi"
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)" = "$EXPECTED_COMMIT"
+          options=(--generate-notes)
+          if [[ -n "${UPDATE_PUBLIC_KEY:-}" || -n "${UPDATE_PRIVATE_KEY:-}" ]]; then
+            : "${UPDATE_PUBLIC_KEY:?Missing UPDATE_PUBLIC_KEY}"
+            : "${UPDATE_PRIVATE_KEY:?Missing UPDATE_PRIVATE_KEY}"
+            notes="$RUNNER_TEMP/release.md"
+            gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" -f tag_name="$tag" --jq .body > "$notes"
+            python3 packaging/sign_release.py "$notes" "$pkg" "$msi"
+            unset UPDATE_PRIVATE_KEY
+            options=(--notes-file "$notes")
+          fi
           gh release create "$tag" "$pkg" "$msi" --repo "$GITHUB_REPOSITORY" \
-            --verify-tag --title "$tag" --generate-notes
+            --verify-tag --title "$tag" "${options[@]}"
