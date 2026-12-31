@@ -8,6 +8,7 @@ use crate::{images, workspace::WindowId};
 use egui::{Color32, TextureHandle, ViewportBuilder, ViewportId};
 
 pub enum Action {
+    Move(WindowId, usize),
     Pick(WindowId),
     Open(WindowId, PathBuf),
     Ready(WindowId, PathBuf, Result<egui::ColorImage, &'static str>),
@@ -41,6 +42,7 @@ pub fn start_loader(ctx: egui::Context, actions: mpsc::Sender<Action>) -> mpsc::
 #[derive(Default)]
 pub struct Picture {
     pub path: Option<PathBuf>,
+    pub failed_path: Option<PathBuf>,
     pub texture: Option<TextureHandle>,
     pub loading: bool,
     pub error: Option<&'static str>,
@@ -66,7 +68,13 @@ impl Picture {
         self.canvas.lock().unwrap().view = Default::default();
     }
 
-    pub fn show(&self, ctx: &egui::Context, id: WindowId, actions: mpsc::Sender<Action>) {
+    pub fn show(
+        &self,
+        ctx: &egui::Context,
+        id: WindowId,
+        actions: mpsc::Sender<Action>,
+        destinations: Vec<(usize, String)>,
+    ) {
         let mut builder = ViewportBuilder::default()
             .with_title(self.title())
             .with_taskbar(false)
@@ -85,6 +93,7 @@ impl Picture {
         let canvas = self.canvas.clone();
         let loading = self.loading;
         let error = self.error;
+        let retry = self.failed_path.clone().or_else(|| self.path.clone());
         ctx.show_viewport_deferred(ViewportId::from_hash_of(id), builder, move |ui, _| {
             let root_ctx = ui.ctx().clone();
             let notify = |action| {
@@ -107,11 +116,45 @@ impl Picture {
                 canvas.size = size.filter(|s| s.x > 0.0 && s.y > 0.0).or(canvas.size);
             }
             if !loading
-                && let Some(path) =
-                    ui.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_owned()))
+                && let Some(path) = ui.input(|i| match i.raw.dropped_files.as_slice() {
+                    [f] => Some(f.path().to_owned()),
+                    _ => None,
+                })
             {
                 notify(Action::Open(id, path));
             }
+            egui::Panel::top("picture_controls").show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if texture.is_some()
+                        && ui
+                            .add_enabled(!loading, egui::Button::new("画像を変更"))
+                            .clicked()
+                    {
+                        notify(Action::Pick(id));
+                    }
+                    ui.menu_button("操作", |ui| {
+                        if let Some(path) = &retry
+                            && ui
+                                .add_enabled(!loading, egui::Button::new("再読み込み"))
+                                .clicked()
+                        {
+                            notify(Action::Open(id, path.clone()));
+                            ui.close();
+                        }
+                        ui.menu_button("別のタブへ移動", |ui| {
+                            if destinations.is_empty() {
+                                ui.label("先にタブを追加してください。");
+                            }
+                            for (index, name) in &destinations {
+                                if ui.button(format!("{}. {name}", index + 1)).clicked() {
+                                    notify(Action::Move(id, *index));
+                                    ui.close();
+                                }
+                            }
+                        });
+                    });
+                });
+            });
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE.fill(Color32::from_gray(114)))
                 .show(ui, |ui| {
@@ -142,6 +185,18 @@ impl Picture {
                         egui::Frame::popup(ui.style().as_ref()).show(ui, |ui| {
                             ui.set_max_width(240.);
                             ui.label(error.unwrap_or("読み込み中…"));
+                            if error.is_some() {
+                                ui.horizontal_wrapped(|ui| {
+                                    if ui.button("画像を選び直す").clicked() {
+                                        notify(Action::Pick(id));
+                                    }
+                                    if let Some(path) = &retry
+                                        && ui.button("再読み込み").clicked()
+                                    {
+                                        notify(Action::Open(id, path.clone()));
+                                    }
+                                });
+                            }
                         });
                     });
             }

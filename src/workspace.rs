@@ -48,6 +48,34 @@ impl Workspace {
         }
     }
 
+    pub fn reorder(&mut self, from: usize, to: usize) {
+        if from == to || from >= self.tabs.len() || to >= self.tabs.len() {
+            return;
+        }
+        let selected = self.tabs[self.selected].number;
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+        self.selected = self.tabs.iter().position(|t| t.number == selected).unwrap();
+    }
+
+    pub fn move_window(&mut self, id: WindowId, to: usize) -> Result<(), &'static str> {
+        let Some(tab) = self.tabs.get(to) else {
+            return Err("移動先のタブがありません。");
+        };
+        if tab.windows.contains(&id) {
+            return Ok(());
+        }
+        if tab.windows.len() >= MAX_WINDOWS {
+            return Err("移動先のタブにはすでに16枚あります。別のタブを選んでください。");
+        }
+        if !self.tabs.iter().any(|tab| tab.windows.contains(&id)) {
+            return Err("移動するウィンドウが見つかりません。");
+        }
+        self.close_window(id);
+        self.tabs[to].windows.push(id);
+        Ok(())
+    }
+
     pub fn rename(&mut self, name: &str) {
         if let Some(tab) = self.tabs.get_mut(self.selected) {
             tab.name = name.trim().chars().take(32).collect();
@@ -120,6 +148,28 @@ mod tests {
         ws.add_tab();
         assert_eq!(ws.active().unwrap().title(), "タブ（1）");
         assert_ne!(ws.add_window().unwrap(), first);
+    }
+
+    #[test]
+    fn reorder_preserves_selection_and_move_is_atomic() {
+        let mut ws = Workspace::default();
+        let id = ws.add_window().unwrap();
+        ws.add_tab();
+        ws.add_tab();
+        ws.reorder(2, 0);
+        assert_eq!(ws.active_index(), 0);
+        ws.reorder(1, 0);
+        assert_eq!(ws.active_index(), 1);
+        ws.move_window(id, 1).unwrap();
+        assert!(ws.tabs()[0].windows.is_empty());
+        for _ in 0..MAX_WINDOWS - 1 {
+            ws.add_window().unwrap();
+        }
+        ws.select(2);
+        let last = ws.add_window().unwrap();
+        assert!(ws.move_window(last, 1).is_err());
+        assert_eq!(ws.active().unwrap().windows, [last]);
+        assert_eq!(ws.tabs()[1].windows[0], id);
     }
 
     #[test]

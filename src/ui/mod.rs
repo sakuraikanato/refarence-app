@@ -17,6 +17,7 @@ pub struct Viewer {
     loader: mpsc::Sender<Request>,
     edit_name: Option<String>,
     confirm_delete: bool,
+    notice: Option<String>,
 }
 
 impl Viewer {
@@ -30,11 +31,17 @@ impl Viewer {
             receive,
             edit_name: None,
             confirm_delete: false,
+            notice: None,
         }
     }
 
     fn handle(&mut self, ctx: &egui::Context, action: Action) {
         match action {
+            Action::Move(id, to) => {
+                if let Err(message) = self.workspace.move_window(id, to) {
+                    self.notice = Some(message.into());
+                }
+            }
             Action::Pick(id) => {
                 if let Some(path) = rfd::FileDialog::new()
                     .add_filter("画像", images::EXTENSIONS)
@@ -47,6 +54,7 @@ impl Viewer {
                 if let Some(picture) = self.pictures.get_mut(&id)
                     && !picture.loading
                 {
+                    picture.failed_path = None;
                     picture.error = None;
                     let limit = ctx.input(|input| input.max_texture_side as u32);
                     picture.loading = self.loader.send(Request { id, path, limit }).is_ok();
@@ -69,7 +77,10 @@ impl Viewer {
                             );
                             picture.replace(path, texture);
                         }
-                        Err(error) => picture.error = Some(error),
+                        Err(error) => {
+                            picture.failed_path = Some(path);
+                            picture.error = Some(error);
+                        }
                     }
                     ctx.request_repaint_of(egui::ViewportId::from_hash_of(id));
                 }
@@ -83,6 +94,7 @@ impl Viewer {
 
     fn tabs(&mut self, ui: &mut Ui) {
         let mut select = None;
+        let mut reorder = None;
         ui.horizontal(|ui| {
             let width = ui.available_width();
             egui::ScrollArea::horizontal()
@@ -91,7 +103,24 @@ impl Viewer {
                     ui.horizontal(|ui| {
                         for (index, tab) in self.workspace.tabs().iter().enumerate() {
                             let active = self.workspace.active_index() == index;
-                            if ui.selectable_label(active, tab.title()).clicked() {
+                            let response = ui
+                                .add(
+                                    egui::Button::selectable(active, tab.title())
+                                        .sense(egui::Sense::click_and_drag()),
+                                )
+                                .on_hover_text("ドラッグで並べ替え");
+                            response.dnd_set_drag_payload(index);
+                            if response.dnd_hover_payload::<usize>().is_some() {
+                                ui.painter().hline(
+                                    response.rect.x_range(),
+                                    response.rect.bottom(),
+                                    (2., Color32::from_rgb(24, 170, 151)),
+                                );
+                            }
+                            if let Some(from) = response.dnd_release_payload::<usize>() {
+                                reorder = Some((*from, index));
+                            }
+                            if response.clicked() {
                                 select = Some(index);
                             }
                         }
@@ -102,6 +131,7 @@ impl Viewer {
                     self.workspace.tabs().len() < MAX_TABS,
                     egui::Button::new("＋"),
                 )
+                .on_disabled_hover_text("タブは20個までです。")
                 .on_hover_text("タブを追加")
                 .clicked()
             {
@@ -109,6 +139,9 @@ impl Viewer {
                 self.edit_name = None;
             }
         });
+        if let Some((from, to)) = reorder {
+            self.workspace.reorder(from, to);
+        }
         if let Some(index) = select {
             self.workspace.select(index);
             self.edit_name = None;
@@ -193,6 +226,14 @@ impl Viewer {
                 ui.weak(format!("{count} / {MAX_WINDOWS} 枚"));
             });
         });
+        if let Some(message) = self.notice.clone() {
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(ui.visuals().warn_fg_color, message);
+                if ui.small_button("閉じる").clicked() {
+                    self.notice = None;
+                }
+            });
+        }
         self.tabs(ui);
         ui.separator();
         let current = self
@@ -206,7 +247,10 @@ impl Viewer {
                 .fill(Color32::from_rgb(17, 113, 108))
                 .corner_radius(6)
                 .min_size(egui::vec2(ui.available_width(), 36.));
-        if ui.add_enabled(enabled, add).clicked()
+        if ui
+            .add_enabled(enabled, add)
+            .on_disabled_hover_text("1タブに追加できるのは16枚までです。")
+            .clicked()
             && let Some(id) = self.workspace.add_window()
         {
             self.pictures.insert(id, Picture::default());
@@ -221,58 +265,56 @@ impl Viewer {
             });
         }
         let mut action = None;
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            for (index, id) in current.into_iter().enumerate() {
-                let picture = &self.pictures[&id];
-                ui.push_id(id, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.weak(format!("{:02}", index + 1));
-                        if let Some(texture) = &picture.texture {
-                            ui.add(
-                                egui::Image::new(texture)
-                                    .fit_to_exact_size(egui::vec2(34., 34.))
-                                    .maintain_aspect_ratio(true),
-                            );
-                        }
-                        let name = picture.title();
-                        if ui
-                            .add_sized(
-                                [108., 30.],
-                                egui::Label::new(&name)
-                                    .truncate()
-                                    .sense(egui::Sense::click()),
-                            )
-                            .on_hover_text(&name)
-                            .clicked()
-                        {
-                            ui.ctx().send_viewport_cmd_to(
-                                egui::ViewportId::from_hash_of(id),
-                                egui::ViewportCommand::Focus,
-                            );
-                        }
-                        let pick = if picture.path.is_some() {
-                            "画像を変更"
-                        } else {
-                            "画像を選ぶ"
-                        };
-                        if ui
-                            .add_enabled(!picture.loading, egui::Button::new(pick))
-                            .clicked()
-                        {
-                            action = Some(Action::Pick(id));
-                        }
-                        if ui
-                            .button("×")
-                            .on_hover_text("このウィンドウを閉じる")
-                            .clicked()
-                        {
-                            action = Some(Action::Close(id));
-                        }
-                    });
-                    ui.separator();
+        for (index, id) in current.into_iter().enumerate() {
+            let picture = &self.pictures[&id];
+            ui.push_id(id, |ui| {
+                ui.horizontal(|ui| {
+                    ui.weak(format!("{:02}", index + 1));
+                    if let Some(texture) = &picture.texture {
+                        ui.add(
+                            egui::Image::new(texture)
+                                .fit_to_exact_size(egui::vec2(34., 34.))
+                                .maintain_aspect_ratio(true),
+                        );
+                    }
+                    let name = picture.title();
+                    if ui
+                        .add_sized(
+                            [108., 30.],
+                            egui::Label::new(&name)
+                                .truncate()
+                                .sense(egui::Sense::click()),
+                        )
+                        .on_hover_text(&name)
+                        .clicked()
+                    {
+                        ui.ctx().send_viewport_cmd_to(
+                            egui::ViewportId::from_hash_of(id),
+                            egui::ViewportCommand::Focus,
+                        );
+                    }
+                    let pick = if picture.path.is_some() {
+                        "画像を変更"
+                    } else {
+                        "画像を選ぶ"
+                    };
+                    if ui
+                        .add_enabled(!picture.loading, egui::Button::new(pick))
+                        .clicked()
+                    {
+                        action = Some(Action::Pick(id));
+                    }
+                    if ui
+                        .button("×")
+                        .on_hover_text("このウィンドウを閉じる")
+                        .clicked()
+                    {
+                        action = Some(Action::Close(id));
+                    }
                 });
-            }
-        });
+                ui.separator();
+            });
+        }
         if let Some(action) = action {
             self.handle(ui.ctx(), action);
             ui.ctx().request_repaint();
@@ -287,10 +329,22 @@ impl eframe::App for Viewer {
         }
         egui::CentralPanel::default()
             .frame(egui::Frame::central_panel(ui.style()).inner_margin(16))
-            .show(ui, |ui| self.manager(ui));
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| self.manager(ui));
+            });
         if let Some(tab) = self.workspace.active() {
+            let destinations: Vec<_> = self
+                .workspace
+                .tabs()
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| *index != self.workspace.active_index())
+                .map(|(i, t)| (i, t.title()))
+                .collect();
             for &id in &tab.windows {
-                self.pictures[&id].show(ui.ctx(), id, self.actions.clone());
+                self.pictures[&id].show(ui.ctx(), id, self.actions.clone(), destinations.clone());
             }
         }
     }
