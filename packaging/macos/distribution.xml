@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<installer-gui-script minSpecVersion="2">
+  <title>参考画像ビューア</title>
+  <options customize="never" hostArchitectures="arm64"/>
+  <domains enable_anywhere="false" enable_currentUserHome="true" enable_localSystem="false"/>
+  <volume-check>
+    <allowed-os-versions>
+      <os-version min="14.0"/>
+    </allowed-os-versions>
+  </volume-check>
+  <choices-outline>
+    <line choice="viewer"/>
+  </choices-outline>
+  <choice id="viewer" visible="false">
+    <pkg-ref id="app.reference-viewer.desktop"/>
+  </choice>
+  <pkg-ref id="app.reference-viewer.desktop">viewer.pkg</pkg-ref>
+</installer-gui-script>
