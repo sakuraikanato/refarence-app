@@ -3,6 +3,15 @@
   <Product Id="*" Name="Reference Viewer" Language="1033" Version="$(var.Version)"
            Manufacturer="Reference Viewer" UpgradeCode="A942EDC9-2520-4DBC-B37C-CF53D0F52079">
     <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser" InstallPrivileges="limited"/>
+    <!-- Windows Installer can report VersionNT=603 on Windows 10. Check the actual build. -->
+    <Property Id="RV_WINDOWS_BUILD" Secure="yes">
+      <RegistrySearch Id="ReadWindowsBuild" Root="HKLM" Win64="yes"
+                      Key="SOFTWARE\Microsoft\Windows NT\CurrentVersion"
+                      Name="CurrentBuildNumber" Type="raw"/>
+    </Property>
+    <Condition Message="Reference Viewer requires Windows 10 x64 or later.">
+      Installed OR (VersionNT64 AND RV_WINDOWS_BUILD &gt;= 10240)
+    </Condition>
     <MajorUpgrade DowngradeErrorMessage="A newer version of Reference Viewer is already installed."/>
     <MediaTemplate EmbedCab="yes"/>
     <Directory Id="TARGETDIR" Name="SourceDir">

@@ -5,6 +5,12 @@ version=${RELEASE_VERSION:?Set RELEASE_VERSION to MAJOR.MINOR.PATCH}
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 2
 binary=target/aarch64-apple-darwin/release/reference-viewer
 lipo "$binary" -verify_arch arm64
+minimum=$(xmllint --xpath 'string(/installer-gui-script/volume-check/allowed-os-versions/os-version/@min)' packaging/macos/distribution.xml)
+built_for=$(xcrun vtool -show-build "$binary" | awk '$1 == "minos" {print $2}')
+if [[ -z "$minimum" || "$built_for" != "$minimum" ]]; then
+  echo "macOS minimum version mismatch: binary=$built_for installer=$minimum" >&2
+  exit 1
+fi
 mkdir -p target/installers
 scratch=$(mktemp -d "$PWD/target/macos.XXXXXXXX")
 trap 'rm -rf "$scratch"' EXIT
@@ -23,7 +29,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$version</string>
   <key>CFBundleVersion</key><string>$version</string>
-  <key>LSMinimumSystemVersion</key><string>14.0</string>
+  <key>LSMinimumSystemVersion</key><string>$minimum</string>
   <key>NSHighResolutionCapable</key><true/>
 </dict>
 </plist>

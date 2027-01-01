@@ -1,6 +1,15 @@
 # 参考画像ビューア
 
-イラスト制作中に複数の資料を並べて表示するデスクトップアプリです。Windows 11 x64とmacOS 14以降のAppleシリコンに対応する構成で、Rust、egui、eframeを使用しています。[要件定義書](REQUIREMENTS.md)に動作条件と性能目標をまとめています。
+イラスト制作中に複数の資料を並べて表示するデスクトップアプリです。Rust、egui、eframeを使用しています。[要件定義書](REQUIREMENTS.md)に動作条件と性能目標をまとめています。
+
+## 最低動作要件
+
+| OS | 最低バージョン | CPU |
+| --- | --- | --- |
+| [Windows](https://doc.rust-lang.org/rustc/platform-support/windows-msvc.html) | Windows 10（ビルド10240） | x64 |
+| [macOS](https://doc.rust-lang.org/rustc/platform-support/apple-darwin.html) | macOS 11.0 Big Sur | Appleシリコン（M1以降） |
+
+起動にはwgpuが利用できるグラフィックス環境が必要です。HEIF・HEIC・AVIFはOSのコーデックに依存します。Windowsの自動更新には、[Windows 10 バージョン1803から標準搭載されたcurl](https://curl.se/docs/history.html)を使用します。利用できない場合もローカル画像の閲覧は可能です。
 
 ## はじめに
 
@@ -83,8 +92,8 @@ git push origin refs/tags/v1.2.3
 
 | 対象 | `v1.2.3` の場合の添付ファイル |
 | --- | --- |
-| macOS 14以降・Appleシリコン | `reference-viewer-v1.2.3-macos-arm64.pkg` |
-| Windows 11・x64 | `reference-viewer-v1.2.3-windows-x64.msi` |
+| macOS 11.0以降・Appleシリコン | `reference-viewer-v1.2.3-macos-arm64.pkg` |
+| Windows 10以降・x64 | `reference-viewer-v1.2.3-windows-x64.msi` |
 
 アプリのバージョン表示とインストーラーにはタグの数字部分を使います。開発時の表示には `Cargo.toml` のバージョンを使います。
 
